@@ -25,7 +25,7 @@ import (
 
 func main() {
 	// Setup database connection
-	connStr := "user=asif password=mySecret dbname=survey_db sslmode=disable"
+	connStr := "host=localhost user=root password=secret dbname=survey_db"
 	database, err := db.NewPostgresDB(connStr)
 	if err != nil {
 		log.Fatal(err)

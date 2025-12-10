@@ -13,5 +13,4 @@ type SurveyField struct {
 	IsRequired  bool                 `json:"is_required"`
     Conditions  datatypes.JSON       `json:"conditions" gorm:"type:jsonb"`
     Options     []SurveyFieldOption  `json:"options" gorm:"foreignKey:FieldID"`
-	Submissions []SubmissionField    `json:"submissions" gorm:"foreignKey:FieldID"`
 }

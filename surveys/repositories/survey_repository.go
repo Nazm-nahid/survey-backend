@@ -85,7 +85,7 @@ func (r *surveyRepository) UpdateSurvey(s entities.Survey) (entities.Survey, err
 
     // ensure survey exists
     var existing entities.Survey
-    if err := tx.First(&existing, s.ID).Error; err != nil {
+    if err := tx.Preload("Fields.Options").First(&existing, s.ID).Error; err != nil {
         tx.Rollback()
         return s, err
     }
@@ -100,29 +100,108 @@ func (r *surveyRepository) UpdateSurvey(s entities.Survey) (entities.Survey, err
         return s, err
     }
 
-    // delete child options and fields (simpler approach)
-    if err := tx.Where("survey_id = ?", s.ID).Delete(&entities.SurveyFieldOption{}).Error; err != nil {
-        tx.Rollback()
-        return s, err
-    }
-    if err := tx.Where("survey_id = ?", s.ID).Delete(&entities.SurveyField{}).Error; err != nil {
-        tx.Rollback()
-        return s, err
+    // build maps of existing fields/options for easy lookup
+    existingFieldMap := make(map[int]entities.SurveyField)
+    for _, f := range existing.Fields {
+        existingFieldMap[f.ID] = f
     }
 
-    // recreate fields and options from payload
+    payloadFieldIDs := make([]int, 0)
+
+    // upsert fields
     for i := range s.Fields {
-        s.Fields[i].SurveyID = s.ID
-        if err := tx.Create(&s.Fields[i]).Error; err != nil {
-            tx.Rollback()
-            return s, err
-        }
-        for j := range s.Fields[i].Options {
-            s.Fields[i].Options[j].FieldID = s.Fields[i].ID
-            if err := tx.Create(&s.Fields[i].Options[j]).Error; err != nil {
+        f := &s.Fields[i]
+        f.SurveyID = s.ID
+
+        if f.ID != 0 {
+            // update existing field
+            if err := tx.Model(&entities.SurveyField{}).Where("id = ?", f.ID).
+                Updates(map[string]interface{}{
+                    "title":       f.Title,
+                    "description": f.Description,
+                    "type":        f.Type,
+                    "visibility":  f.Visibility,
+                    "is_required": f.IsRequired,
+                }).Error; err != nil {
                 tx.Rollback()
                 return s, err
             }
+        } else {
+            // create new field
+            if err := tx.Create(f).Error; err != nil {
+                tx.Rollback()
+                return s, err
+            }
+        }
+
+        payloadFieldIDs = append(payloadFieldIDs, f.ID)
+
+        // handle options
+        existingOptionMap := make(map[int]entities.SurveyFieldOption)
+        if f.ID != 0 {
+            // load existing options for this field
+            if ef, ok := existingFieldMap[f.ID]; ok {
+                for _, opt := range ef.Options {
+                    existingOptionMap[opt.ID] = opt
+                }
+            }
+        }
+
+        payloadOptionIDs := make([]int, 0)
+
+        for j := range f.Options {
+            opt := &f.Options[j]
+            opt.FieldID = f.ID
+
+            if opt.ID != 0 {
+                // update existing option
+                if err := tx.Model(&entities.SurveyFieldOption{}).Where("id = ?", opt.ID).
+                    Updates(map[string]interface{}{
+                        "title": opt.Title,
+                        "value": opt.Value,
+                    }).Error; err != nil {
+                    tx.Rollback()
+                    return s, err
+                }
+            } else {
+                // create new option
+                if err := tx.Create(opt).Error; err != nil {
+                    tx.Rollback()
+                    return s, err
+                }
+            }
+
+            payloadOptionIDs = append(payloadOptionIDs, opt.ID)
+        }
+
+        // delete options not present in payload
+        if len(payloadOptionIDs) > 0 {
+            if err := tx.Where("field_id = ? AND id NOT IN ?", f.ID, payloadOptionIDs).
+                Delete(&entities.SurveyFieldOption{}).Error; err != nil {
+                tx.Rollback()
+                return s, err
+            }
+        } else {
+            // if no options in payload, delete all options for this field
+            if err := tx.Where("field_id = ?", f.ID).Delete(&entities.SurveyFieldOption{}).Error; err != nil {
+                tx.Rollback()
+                return s, err
+            }
+        }
+    }
+
+    // delete fields not present in payload
+    if len(payloadFieldIDs) > 0 {
+        if err := tx.Where("survey_id = ? AND id NOT IN ?", s.ID, payloadFieldIDs).
+            Delete(&entities.SurveyField{}).Error; err != nil {
+            tx.Rollback()
+            return s, err
+        }
+    } else {
+        // if no fields in payload, delete all fields
+        if err := tx.Where("survey_id = ?", s.ID).Delete(&entities.SurveyField{}).Error; err != nil {
+            tx.Rollback()
+            return s, err
         }
     }
 
@@ -137,6 +216,7 @@ func (r *surveyRepository) UpdateSurvey(s entities.Survey) (entities.Survey, err
 
     return s, nil
 }
+
 
 func (r *surveyRepository) GetByID(id int) (entities.Survey, error) {
     var s entities.Survey
